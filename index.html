@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salish Sea Model Particle Tracking</title>
+<meta name="description" content="Front page of the Salish Sea Model Particle Tracking demo: opens the dashboard when the demo server is on.">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #eef3f7;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1a1a2e; }
+  main { box-sizing: border-box; width: min(460px, calc(100vw - 32px)); background: #fff; border-radius: 10px;
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08); padding: 28px 30px 20px; }
+  h1 { font-size: 22px; line-height: 1.2; margin: 0 0 4px; }
+  .sub { color: #555; margin: 0 0 22px; }
+  #msg { margin: 0 0 14px; min-height: 3em; }
+  .muted { color: #666; font-size: 13px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 7px 10px; border: 1px solid #c8d0d8; border-radius: 6px; }
+  input:focus { outline: 2px solid #0077b6; outline-offset: -1px; border-color: transparent; }
+  button { font: inherit; font-weight: 600; padding: 7px 14px; border: 0; border-radius: 6px; background: #0077b6; color: #fff; cursor: pointer; }
+  button:hover { background: #00669c; }
+  button:disabled { opacity: 0.6; cursor: progress; }
+  .err { color: #b00020; font-size: 13px; min-height: 1.3em; margin: 6px 0 0; }
+  .spinner { display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px;
+    border: 2px solid #0077b6; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  a { color: #0077b6; }
+  footer { margin-top: 22px; padding-top: 14px; border-top: 1px solid #e5e8ec; color: #777; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Salish Sea Model Particle Tracking</h1>
+  <p class="sub">Track particles and effluent plumes on NOAA's Salish Sea currents.</p>
+  <p id="msg" aria-live="polite"><span class="spinner"></span>Checking whether the demo server is on…</p>
+  <form id="start" hidden>
+    <input id="code" type="password" placeholder="Passcode" autocomplete="off" aria-label="Passcode" required>
+    <button>Start the server</button>
+  </form>
+  <p id="err" class="err" aria-live="polite"></p>
+  <footer>Under development by researchers at PNNL and the Salish Sea Modeling Center (Connor Mack, Malio Nelson and Lakshitha Premathilake).</footer>
+</main>
+<script>
+// The demo server is a Google Cloud VM that is on only while in use. This function (scripts/gcp_front in the
+// tool's repo) says whether it is on and where, and starts it for the passcode.
+const FN = 'https://us-east4-ssm-pt-516518.cloudfunctions.net/ssm-pt-front';
+const $ = id => document.getElementById(id);
+let startedAt = null, timer = null;
+
+function show(text, { spin = false, form = false, extra = null } = {}) {
+  const msg = $('msg');
+  msg.replaceChildren();
+  if (spin) msg.append(Object.assign(document.createElement('span'), { className: 'spinner' }));
+  msg.append(text);
+  if (extra) msg.append(document.createElement('br'), extra);
+  $('start').hidden = !form;
+}
+
+async function check() {
+  clearTimeout(timer);
+  let s;
+  try {
+    const r = await fetch(FN, { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    s = await r.json();
+  } catch {
+    show('The demo’s status service is not answering. This page will keep trying.');
+    timer = setTimeout(check, 30000);
+    return;
+  }
+  if (s.ready) {
+    const a = Object.assign(document.createElement('a'), { href: s.url, textContent: 'Open it here' });
+    show('The server is on. Opening the dashboard…', { spin: true, extra: a });
+    location.replace(s.url);
+  } else if (['STAGING', 'PROVISIONING', 'RUNNING', 'REPAIRING'].includes(s.status)) {
+    startedAt ??= Date.now();
+    const min = Math.floor((Date.now() - startedAt) / 60000);
+    const waited = Object.assign(document.createElement('span'), { className: 'muted', textContent: `Waiting ${min} min` });
+    show('The server is starting. It downloads the newest currents first, which usually takes 5–15 minutes. '
+      + 'This page opens the dashboard as soon as it is ready.', { spin: true, extra: waited });
+    timer = setTimeout(check, 10000);
+  } else if (['STOPPING', 'SUSPENDING'].includes(s.status)) {
+    show('The server is shutting down. You can start it again in a minute or two.', { spin: true });
+    timer = setTimeout(check, 15000);
+  } else {
+    show('The demo server is off. It turns itself off after an hour without visitors. Enter the passcode to start it.', { form: true });
+    timer = setTimeout(check, 60000);  // someone else may start it meanwhile
+  }
+}
+
+$('start').addEventListener('submit', async e => {
+  e.preventDefault();
+  const btn = $('start').querySelector('button');
+  btn.disabled = true;
+  $('err').textContent = '';
+  try {
+    const r = await fetch(FN, { method: 'POST', body: $('code').value });  // text/plain: no CORS preflight
+    if (r.status === 403) { $('err').textContent = 'That passcode didn’t work.'; return; }
+    if (!r.ok) throw new Error(r.status);
+    startedAt = Date.now();
+    check();
+  } catch {
+    $('err').textContent = 'Could not start the server. Try again in a minute.';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+check();
+</script>
+</body>
+</html>
